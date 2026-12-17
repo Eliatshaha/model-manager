@@ -38,7 +38,7 @@ std::string to_utf8(const fs::path& p) {
     return std::string(u.begin(), u.end());
 }
 
-bool exists(const fs::path& p) {
+bool path_exists(const fs::path& p) {
     std::error_code ec;
     return fs::exists(p, ec);
 }
@@ -55,7 +55,7 @@ bool resolve_models_dir() {
 
 void write_readme_once() {
     const fs::path readme = s_modelsDir / "README.txt";
-    if (exists(readme)) return;
+    if (path_exists(readme)) return;
     FILE* f = nullptr;
 #if defined(_WIN32)
     f = _wfopen(readme.c_str(), L"wb");
@@ -83,12 +83,12 @@ std::string describe(const fs::path& dir) {
         if (!out.empty()) out += ", ";
         out += label;
     };
-    if (exists(dir / "body.bmd") || exists(dir / "head.bmd")) add("Hero");
-    if (exists(dir / "ordon")) add("Ordon");
-    if (exists(dir / "zora")) add("Zora");
-    if (exists(dir / "magic")) add("Magic Armor");
-    if (exists(dir / "wolf")) add("Wolf");
-    if (exists(dir / "equipment")) add("Equipment");
+    if (path_exists(dir / "body.bmd") || path_exists(dir / "head.bmd")) add("Hero");
+    if (path_exists(dir / "ordon")) add("Ordon");
+    if (path_exists(dir / "zora")) add("Zora");
+    if (path_exists(dir / "magic")) add("Magic Armor");
+    if (path_exists(dir / "wolf")) add("Wolf");
+    if (path_exists(dir / "equipment")) add("Equipment");
     if (out.empty()) out = "nothing recognised yet";
     return out;
 }
