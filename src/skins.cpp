@@ -838,8 +838,6 @@ void after_choice_change() {
     apply_overlays();
     local_skin_rebuild_link();
     colors_invalidate_self();
-
-    send_skin_choices();
 }
 
 void skins_set_local_slot(int slot, const char* name) {

@@ -135,7 +135,7 @@ const char* skins_slot_label(int slot);
 ConfigVarHandle skins_files_var();
 void skins_files_changed();
 
-const char* const kCoopShippedModelsVersion = "none";  // Model Manager ships no models
+const char* const kSilentVoice = "Silent";
 
 // ---- compat layer (mm_compat.cpp): things Crests of Courage had elsewhere ----
 void coop_toast(const char* title, const char* body);

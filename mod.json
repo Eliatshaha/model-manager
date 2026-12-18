@@ -1,7 +1,7 @@
 {
   "id": "dev.dysis.model_manager",
   "name": "Model Manager",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "author": "Dysis",
   "description": "Swap, mix and recolor Link's models."
 }
