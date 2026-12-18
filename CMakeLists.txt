@@ -17,6 +17,11 @@ add_subdirectory("${DUSK_DIR}/sdk" dusk-sdk EXCLUDE_FROM_ALL)
 add_mod(model_manager
     FEATURES game fmt
     SOURCES  src/mod.cpp
+             src/skins.cpp
+             src/models.cpp
+             src/mm_local.cpp
+             src/mm_compat.cpp
+             src/util.cpp
     MOD_JSON mod.json
 )
 

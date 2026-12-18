@@ -24,3 +24,15 @@ budget (adjustSize() already shrinks after load, so 3x is a peak), one failure c
 
 Features requested: easy switching, recolor, mix 'n match (per PART, not only per outfit),
 later folders for sumo Link / Yeti Tunic / Ordon hero tunic (Twilit Essentials).
+
+
+## State at 0.2.0
+Ported: skins.cpp, models.cpp (trimmed), mm_local.cpp (hooks, outfit detection, T-pose repair,
+per-frame upkeep), mm_compat.cpp (toast, own log file, stubs), util.*, mm.hpp, UI in mod.cpp.
+Reliability changes (all marked in code): models.cpp part_heap_for (margin from config var
+heap_margin_mb, detailed "no room" log, g_mmLastLoadNoRoom flag), skins.cpp part_data / cutscene /
+equipment loaders (transient vs permanent, backoff 1/2/5/10 s, retry on scene change, rebuild Link
+when a waiting part loads), skins_free_unused_parts (only the worn outfit's parts are protected),
+forget_failures clears equipment/cutscene failures.
+Known gap: ensure_system_heap_capacity() (from CoC) may carve a 32 MB system heap out of the root heap
+on first load; check the log line "system heap expanded" when analysing memory.
