@@ -18,7 +18,9 @@
 #include "SSystem/SComponent/c_counter.h"
 #include "mods/svc/hook.hpp"
 
+#include <algorithm>
 #include <cstdio>
+#include <utility>
 #include <string>
 #include <fstream>
 #include <cstring>
@@ -26,218 +28,9 @@
 #include <unordered_map>
 #include <vector>
 
-static const u32 kCoopDifferedDlistFlags = 0x11000284u | J3DDiffFlag_KonstColor | J3DDiffFlag_TexGen;
-
 bool g_mmLastLoadNoRoom = false;
 bool models_last_load_no_room() {
     return g_mmLastLoadNoRoom;
-}
-
-u32 coop_model_diff_flags() {
-    return kCoopDifferedDlistFlags;
-}
-
-static const int kMaxClaimedArcs = 64;
-static char s_claimedArcNames[kMaxClaimedArcs][64];
-static int s_claimedArcCount = 0;
-
-static bool haveClaimedRef(const char* name) {
-    for (int i = 0; i < s_claimedArcCount; ++i) {
-        if (std::strcmp(s_claimedArcNames[i], name) == 0) return true;
-    }
-    return false;
-}
-
-static bool claimTableFull() {
-    return s_claimedArcCount >= kMaxClaimedArcs;
-}
-
-static void markClaimedRef(const char* name) {
-    if (claimTableFull()) return;
-    std::strncpy(s_claimedArcNames[s_claimedArcCount], name, 63);
-    s_claimedArcNames[s_claimedArcCount][63] = '\0';
-    ++s_claimedArcCount;
-}
-
-static void clearClaimedRef(const char* name) {
-    for (int i = 0; i < s_claimedArcCount; ++i) {
-        if (std::strcmp(s_claimedArcNames[i], name) == 0) {
-            s_claimedArcNames[i][0] = '\0';
-            std::memmove(&s_claimedArcNames[i], &s_claimedArcNames[i + 1],
-                sizeof(s_claimedArcNames[0]) * (s_claimedArcCount - i - 1));
-            --s_claimedArcCount;
-            return;
-        }
-    }
-}
-
-static void normalizeArcName(const char* src, char* dst, size_t dstSize) {
-    if (src == nullptr || dst == nullptr || dstSize == 0) return;
-    std::strncpy(dst, src, dstSize - 1);
-    dst[dstSize - 1] = '\0';
-    char* dot = std::strstr(dst, ".arc");
-    if (dot != nullptr) {
-        *dot = '\0';
-    }
-}
-
-int loadObjectArchive(const char* arcName) {
-    if (arcName == nullptr) return -1;
-
-    char cleanName[64];
-    normalizeArcName(arcName, cleanName, sizeof(cleanName));
-
-    dRes_info_c* info = dComIfG_getObjectResInfo(cleanName);
-    const bool alreadyMounted = info != nullptr && info->getArchive() != nullptr;
-
-    ensure_system_heap_capacity();
-
-    if (alreadyMounted && !haveClaimedRef(cleanName)) {
-        daAlink_c* player = daAlink_getAlinkActorClass();
-        if (player != nullptr &&
-            ((player->mArcName != nullptr && std::strcmp(player->mArcName, cleanName) == 0) ||
-                (player->mShieldArcName != nullptr &&
-                    std::strcmp(player->mShieldArcName, cleanName) == 0))) {
-            return 0;
-        }
-    }
-
-    if (!haveClaimedRef(cleanName)) {
-
-        if (claimTableFull()) {
-            coop_log::warn("model_manager: [models] mount '{}' refused, {} archives claimed",
-                cleanName, s_claimedArcCount);
-            return -1;
-        }
-        ensure_system_heap_capacity();
-        JKRHeap* targetHeap = nullptr;
-        JKRExpHeap* arcHeap = mDoExt_getArchiveHeap();
-        JKRExpHeap* zeldaHeap = mDoExt_getZeldaHeap();
-        JKRHeap* rootHeap = JKRHeap::getRootHeap();
-        if (rootHeap != nullptr && rootHeap->getFreeSize() > 10000000) {
-            targetHeap = rootHeap;
-        } else if (arcHeap != nullptr && arcHeap->getFreeSize() > 6000000) {
-            targetHeap = arcHeap;
-        } else if (zeldaHeap != nullptr && zeldaHeap->getFreeSize() > 6000000) {
-            targetHeap = zeldaHeap;
-        }
-        dComIfG_setObjectRes(cleanName, 0, targetHeap);
-        markClaimedRef(cleanName);
-        dRes_info_c* after = dComIfG_getObjectResInfo(cleanName);
-        coop_log::info("model_manager: [models] claimed '{}' ({}, count now {})", cleanName,
-            alreadyMounted ? "shared an existing mount" : "our own mount",
-            after != nullptr ? after->getCount() : -1);
-    }
-
-    if (alreadyMounted) {
-        return 0;
-    }
-
-    const int sync = dComIfG_syncObjectRes(cleanName);
-    if (sync == 0) {
-        return 0;
-    }
-    if (sync < 0) {
-        coop_log::warn("model_manager: [models] mount '{}' failed (syncObjectRes={})", cleanName, sync);
-        return -1;
-    }
-
-    return 1;
-}
-
-void unloadObjectArchive(const char* arcName) {
-    if (arcName == nullptr) return;
-    char cleanName[64];
-    normalizeArcName(arcName, cleanName, sizeof(cleanName));
-
-    if (haveClaimedRef(cleanName)) {
-
-        dRes_info_c* before = dComIfG_getObjectResInfo(cleanName);
-        const int countBefore = before != nullptr ? before->getCount() : -1;
-        dComIfG_deleteObjectResMain(cleanName);
-        clearClaimedRef(cleanName);
-        coop_log::info("model_manager: [models] released '{}' (count was {})", cleanName, countBefore);
-    }
-}
-
-J3DModel* loadBmdFromArc(const char* arcName, const char* bmdName, cXyz scale) {
-    if (arcName == nullptr || bmdName == nullptr) return nullptr;
-
-    char cleanArc[64];
-    normalizeArcName(arcName, cleanArc, sizeof(cleanArc));
-
-    if (loadObjectArchive(cleanArc) != 0) {
-        return nullptr;
-    }
-
-    char cleanBmd[64];
-    std::strncpy(cleanBmd, bmdName, sizeof(cleanBmd) - 1);
-    cleanBmd[sizeof(cleanBmd) - 1] = '\0';
-    char* dot = std::strstr(cleanBmd, ".bmd");
-    if (dot != nullptr) {
-        *dot = '\0';
-    }
-
-    void* res = nullptr;
-    dRes_info_c* info = dComIfG_getObjectResInfo(cleanArc);
-    JKRArchive* archive = (info != nullptr) ? info->getArchive() : nullptr;
-    const char* foundVia = nullptr;
-    if (archive != nullptr) {
-        res = archive->getResource('BMD ', bmdName);
-        if (res != nullptr) foundVia = "type-tagged (full name)";
-        if (res == nullptr) {
-            res = archive->getResource('BMD ', cleanBmd);
-            if (res != nullptr) foundVia = "type-tagged (stripped name)";
-        }
-    }
-
-    if (res == nullptr) {
-        res = dComIfG_getObjectRes(cleanArc, bmdName);
-        if (res != nullptr) foundVia = "untyped (full name)";
-    }
-    if (res == nullptr) {
-        res = dComIfG_getObjectRes(cleanArc, cleanBmd);
-        if (res != nullptr) foundVia = "untyped (stripped name)";
-    }
-    if (res == nullptr && std::strcmp(cleanArc, "E_fm") == 0 && std::strcmp(cleanBmd, "fm_core") == 0) {
-        res = dComIfG_getObjectRes("E_fm", 0x27);
-        if (res != nullptr) foundVia = "id (BMDE_FM_CORE 0x27)";
-    }
-    if (res == nullptr && std::strcmp(cleanArc, "E_th_ball") == 0) {
-        if (std::strcmp(cleanBmd, "ib") == 0) {
-            res = dComIfG_getObjectRes("E_th_ball", 4);
-            if (res != nullptr) foundVia = "id (ib 4)";
-        } else if (std::strcmp(cleanBmd, "tc") == 0) {
-            res = dComIfG_getObjectRes("E_th_ball", 7);
-            if (res != nullptr) foundVia = "id (tc 7)";
-        }
-    }
-    if (res == nullptr && std::strcmp(cleanArc, "B_yo") == 0 && std::strcmp(cleanBmd, "yo_ice") == 0) {
-        res = dComIfG_getObjectRes("B_yo", 0x21);
-        if (res != nullptr) foundVia = "id (BMDE_YO_ICE 0x21)";
-    }
-
-    if (res == nullptr) {
-        coop_log::warn("model_manager: [models] '{}' not found in '{}'", bmdName, cleanArc);
-        return nullptr;
-    }
-    (void)foundVia;
-
-    J3DModelData* modelData = static_cast<J3DModelData*>(res);
-    if (modelData->getMaterialNum() == 0 || modelData->getShapeTable() == nullptr ||
-        modelData->getShapeTable()->getShapeNum() == 0 ||
-        modelData->getMaterialNodePointer(0) == nullptr) {
-        coop_log::warn("model_manager: [models] '{}' failed material/shape sanity check", bmdName);
-        return nullptr;
-    }
-
-    J3DModel* model = coop_create_model(modelData, 0x80000, kCoopDifferedDlistFlags);
-    if (model != nullptr) {
-        model->setBaseScale(scale);
-    } else {
-        coop_log::warn("model_manager: [models] '{}': model create returned null", bmdName);
-    }
-    return model;
 }
 
 #include "JSystem/J3DGraphLoader/J3DAnmLoader.h"
@@ -289,99 +82,15 @@ HookAction skip_if_loose(ModContext*, void* args, void*, void*) {
                                                                      : HOOK_CONTINUE;
 }
 
-std::unordered_set<J3DModelData*> s_puppetWarpData;
-
 HookAction skip_switch_if_loose(ModContext* ctx, void* args, void* a, void* b) {
-    if (s_puppetWarpData.count(mods::arg<J3DModelData*>(args, 0)) != 0) return HOOK_SKIP_ORIGINAL;
     return skip_if_loose(ctx, args, a, b);
-}
-
-DEFINE_HOOK_SYMBOL("dDlst_list_c::reset", void(dDlst_list_c*), DrawListResetHook);
-
-DEFINE_HOOK_SYMBOL("mDoGph_Painter", int(), PainterHook);
-uint32_t s_paints = 0;
-bool s_paintsHooked = false;
-
-void on_painter_post(ModContext*, void*, void*, void*) {
-    ++s_paints;
-}
-
-uint32_t s_drawEpoch = 1;
-bool s_drawEpochHooked = false;
-
-void on_draw_list_reset_post(ModContext*, void*, void*, void*) {
-    ++s_drawEpoch;
-    if (s_drawEpoch == 0) s_drawEpoch = 1;
-}
-
-struct EnteredModel {
-    J3DModel* model;
-    uint32_t epoch;
-};
-const int kEnteredSlots = 1024;
-EnteredModel s_entered[kEnteredSlots] = {};
-
-bool coop_model_enter_once(J3DModel* model, const char* where) {
-    if (model == nullptr) return false;
-    const uint32_t epoch = s_drawEpochHooked ? s_drawEpoch : static_cast<uint32_t>(g_Counter.mCounter0) + 1;
-    uintptr_t h = reinterpret_cast<uintptr_t>(model);
-    h ^= h >> 17;
-    h *= 0x9E3779B1u;
-    for (int probe = 0; probe < 16; ++probe) {
-        EnteredModel& e = s_entered[(h + probe) & (kEnteredSlots - 1)];
-        if (e.model == model) {
-            if (e.epoch == epoch) {
-                static int s_said = 0;
-                if (s_said < 20) {
-                    ++s_said;
-                    coop_log::warn("model_manager: [DRAW] model {:p} entered twice in one draw list ({}), "
-                                   "second entry refused", static_cast<void*>(model),
-                        where != nullptr ? where : "?");
-                }
-                return false;
-            }
-            e.epoch = epoch;
-            return true;
-        }
-        if (e.model == nullptr || e.epoch != epoch) {
-
-            e.model = model;
-            e.epoch = epoch;
-            return true;
-        }
-    }
-
-    return true;
-}
-
-void coop_model_update_dl(J3DModel* model, const char* where) {
-    if (coop_model_enter_once(model, where)) mDoExt_modelUpdateDL(model);
-}
-
-void coop_model_entry_dl(J3DModel* model, const char* where) {
-    if (coop_model_enter_once(model, where)) mDoExt_modelEntryDL(model);
-}
-
-uint32_t coop_paint_count() {
-    return s_paints;
-}
-
-bool coop_paint_counted() {
-    return s_paintsHooked;
-}
-
-void models_draw_guard_init() {
-    s_paintsHooked = mods::hook::add_post<PainterHook>(on_painter_post) == MOD_OK;
-    coop_log::info("model_manager: [models] painted-frame counter {}", s_paintsHooked ? "attached" : "unavailable");
-    s_drawEpochHooked = mods::hook::add_post<DrawListResetHook>(on_draw_list_reset_post) == MOD_OK;
-    coop_log::info("model_manager: [models] draw guard {}", s_drawEpochHooked ? "attached" : "on the frame counter");
 }
 
 void models_warp_guard_init() {
     const bool on = mods::hook::add_pre<WarpOnHook>(skip_switch_if_loose) == MOD_OK;
     const bool off = mods::hook::add_pre<WarpOffHook>(skip_switch_if_loose) == MOD_OK;
     const bool srt = mods::hook::add_pre<WarpSrtHook>(skip_if_loose) == MOD_OK;
-    coop_log::info("model_manager: [models] warp guard {}", on && off && srt ? "attached" : "FAILED - "
+    mm_log::info("model_manager: [models] warp guard {}", on && off && srt ? "attached" : "FAILED - "
         "warping in a custom model can crash");
 }
 
@@ -391,53 +100,70 @@ u32 part_margin() {
 }
 std::unordered_map<J3DModelData*, JKRHeap*> s_partHeaps;
 
-JKRHeap* part_heap_for(JKRHeap* parent, std::streamoff size, const char* path) {
-    const u32 want = static_cast<u32>(size) * 3u + 1024u * 1024u;
+const char* s_lastPool = "?";
+
+// Memory a part needs while it loads. Measured on real loads: 1.1x to 1.3x the file size for big files,
+// up to 1.7x for small ones (fixed overhead), so 2x + 1 MB is a safe ceiling. The heap shrinks to the
+// real size once the model is loaded.
+u32 part_budget(std::streamoff size) {
+    return static_cast<u32>(size) * 2u + 1024u * 1024u;
+}
+
+JKRHeap* part_heap_for(JKRHeap*, std::streamoff size, const char* path) {
+    const u32 want = part_budget(size);
     const u32 margin = part_margin();
     for (int attempt = 0; attempt < 2; ++attempt) {
-        if (static_cast<u64>(parent->getFreeSize()) >= static_cast<u64>(want) + margin) {
-            JKRHeap* heap = JKRSolidHeap::create(want, parent, false);
-            if (heap != nullptr) return heap;
+        // Candidate pools: the system heap (usually mostly empty) and the root heap; the one with the
+        // biggest free block goes first.
+        JKRHeap* pools[2] = {nullptr, nullptr};
+        const char* names[2] = {"", ""};
+        int n = 0;
+        JKRHeap* sys = skins_use_system_heap() ? JKRHeap::getSystemHeap() : nullptr;
+        JKRHeap* root = JKRHeap::getRootHeap();
+        if (sys != nullptr) {
+            pools[n] = sys;
+            names[n++] = "system heap";
+        }
+        if (root != nullptr && root != sys) {
+            pools[n] = root;
+            names[n++] = "root heap";
+        }
+        if (n == 2 && pools[1]->getFreeSize() > pools[0]->getFreeSize()) {
+            std::swap(pools[0], pools[1]);
+            std::swap(names[0], names[1]);
+        }
+        for (int i = 0; i < n; ++i) {
+            if (static_cast<u64>(pools[i]->getFreeSize()) < static_cast<u64>(want) + margin) continue;
+            JKRHeap* heap = JKRSolidHeap::create(want, pools[i], false);
+            if (heap != nullptr) {
+                s_lastPool = names[i];
+                return heap;
+            }
         }
         if (attempt == 0) {
             const size_t freed = skins_free_unused_parts(static_cast<size_t>(want) + margin);
-            coop_log::info("model_manager: [models] making room for '{}': {} KB given back", path, freed / 1024);
+            mm_log::info("model_manager: [models] making room for '{}': {} KB given back", path, freed / 1024);
         }
     }
     // Not enough memory right now. This is transient: the caller retries later.
     g_mmLastLoadNoRoom = true;
-    coop_log::warn("model_manager: [models] no room for '{}': needs {} KB (file {} KB x3 + 1 MB + {} KB margin), "
-                   "largest free block {} KB, total free {} KB",
+    JKRHeap* sys = JKRHeap::getSystemHeap();
+    JKRHeap* root = JKRHeap::getRootHeap();
+    mm_log::warn("model_manager: [models] no room for '{}': needs {} KB (file {} KB x2 + 1 MB + {} KB margin); "
+                 "largest free block: system heap {} KB, root heap {} KB",
         path, (static_cast<u64>(want) + margin) / 1024, static_cast<long long>(size) / 1024, margin / 1024,
-        parent->getFreeSize() / 1024, parent->getTotalFreeSize() / 1024);
+        sys != nullptr ? sys->getFreeSize() / 1024 : 0, root != nullptr ? root->getFreeSize() / 1024 : 0);
     return nullptr;
 }
 
 // Logs how much memory a load really used, so the 3x budget can be tuned with real numbers.
 void note_load_usage(JKRHeap* heap, std::streamoff size, const char* path) {
     if (heap == nullptr) return;
-    const long reserved = static_cast<long>(size) * 3 + 1024 * 1024;
+    const long reserved = static_cast<long>(part_budget(size));
     const long used = reserved - static_cast<long>(heap->getFreeSize());
-    coop_log::info("model_manager: [models] '{}' used {} KB while loading (file {} KB, {:.2f}x)", path,
-        used / 1024, static_cast<long long>(size) / 1024,
+    mm_log::info("model_manager: [models] '{}' used {} KB in the {} while loading (file {} KB, {:.2f}x)", path,
+        used / 1024, s_lastPool, static_cast<long long>(size) / 1024,
         size > 0 ? static_cast<double>(used) / static_cast<double>(size) : 0.0);
-}
-
-std::unordered_map<J3DModel*, J3DModelData*> s_modelData;
-std::unordered_map<J3DModelData*, int> s_dataUsers;
-
-void note_model_made(J3DModel* model, J3DModelData* data) {
-    if (model == nullptr || data == nullptr) return;
-    s_modelData[model] = data;
-    ++s_dataUsers[data];
-}
-
-void note_model_freed(J3DModel* model) {
-    const auto it = s_modelData.find(model);
-    if (it == s_modelData.end()) return;
-    const auto users = s_dataUsers.find(it->second);
-    if (users != s_dataUsers.end() && --users->second <= 0) s_dataUsers.erase(users);
-    s_modelData.erase(it);
 }
 
 J3DModelData* loadBmdDataFromFile(const char* path) {
@@ -446,18 +172,17 @@ J3DModelData* loadBmdDataFromFile(const char* path) {
 
     std::ifstream file(path_ci(std::filesystem::u8path(path)), std::ios::binary | std::ios::ate);
     if (!file) {
-        coop_log::warn("model_manager: [models] cannot open '{}'", path);
+        mm_log::warn("model_manager: [models] cannot open '{}'", path);
         return nullptr;
     }
     const std::streamoff size = file.tellg();
     if (size <= 64 || size > 64 * 1024 * 1024) {
-        coop_log::warn("model_manager: [models] '{}' is not a sensible size ({} bytes)", path,
+        mm_log::warn("model_manager: [models] '{}' is not a sensible size ({} bytes)", path,
             static_cast<long long>(size));
         return nullptr;
     }
     file.seekg(0);
 
-    ensure_system_heap_capacity();
     JKRHeap* root = JKRHeap::getRootHeap();
     if (root == nullptr) root = JKRHeap::getSystemHeap();
     JKRHeap* heap = root != nullptr ? part_heap_for(root, size, path) : nullptr;
@@ -473,17 +198,17 @@ J3DModelData* loadBmdDataFromFile(const char* path) {
     void* buffer = heap->alloc(static_cast<u32>(size), 32);
     if (buffer == nullptr) {
         g_mmLastLoadNoRoom = true;
-        coop_log::warn("model_manager: [models] no room for '{}' ({} bytes)", path,
+        mm_log::warn("model_manager: [models] no room for '{}' ({} bytes)", path,
             static_cast<long long>(size));
         return nullptr;
     }
     if (!file.read(static_cast<char*>(buffer), size)) {
-        coop_log::warn("model_manager: [models] short read on '{}'", path);
+        mm_log::warn("model_manager: [models] short read on '{}'", path);
         return nullptr;
     }
 
     if (std::memcmp(buffer, "J3D2", 4) != 0) {
-        coop_log::warn("model_manager: [models] '{}' is not a J3D model file", path);
+        mm_log::warn("model_manager: [models] '{}' is not a J3D model file", path);
         return nullptr;
     }
 
@@ -499,7 +224,7 @@ J3DModelData* loadBmdDataFromFile(const char* path) {
     J3DModelData* data = J3DModelLoaderDataBase::load(buffer, kBmwrLoadFlags);
     if (data == nullptr || data->getMaterialNum() == 0 || data->getShapeTable() == nullptr ||
         data->getShapeTable()->getShapeNum() == 0 || data->getMaterialNodePointer(0) == nullptr) {
-        coop_log::warn("model_manager: [models] '{}' has no usable materials or shapes", path);
+        mm_log::warn("model_manager: [models] '{}' has no usable materials or shapes", path);
         return nullptr;
     }
 
@@ -513,13 +238,13 @@ J3DModelData* loadBmdDataFromFile(const char* path) {
     }
     if (data->newSharedDisplayList(J3DMdlFlag_UseSingleDL) != kJ3DError_Success) {
         g_mmLastLoadNoRoom = true;
-        coop_log::warn("model_manager: [models] '{}': no room for its display list", path);
+        mm_log::warn("model_manager: [models] '{}': no room for its display list", path);
         return nullptr;
     }
     data->simpleCalcMaterial(const_cast<MtxP>(j3dDefaultMtx));
     data->makeSharedDL();
 
-    coop_log::info("model_manager: [models] loaded '{}' ({} joints, {} materials)", path,
+    mm_log::info("model_manager: [models] loaded '{}' ({} joints, {} materials)", path,
         data->getJointNum(), data->getMaterialNum());
     s_looseData.insert(data);
     remember_own_anms(data);
@@ -566,7 +291,7 @@ void models_reset_for_game(J3DModelData* data, const char* what) {
     if (patterns + foreign + joints + shapes > 0) {
 
         if (s_resetLogs++ < 12) {
-            coop_log::info("model_manager: [SKIN-ANM] '{}' reset: patterns={} anmSlots={} jointHooks={} shapes={}", what != nullptr ? what : "?", patterns, foreign, joints,
+            mm_log::info("model_manager: [SKIN-ANM] '{}' reset: patterns={} anmSlots={} jointHooks={} shapes={}", what != nullptr ? what : "?", patterns, foreign, joints,
                 shapes);
         }
     }
@@ -586,7 +311,7 @@ void models_link_rebuilding() {
 
 bool models_part_in_use(J3DModelData* data) {
     if (data == nullptr) return false;
-    return s_worn.count(data) != 0 || s_dataUsers.count(data) != 0;
+    return s_worn.count(data) != 0;
 }
 
 bool models_link_settled() {
@@ -601,7 +326,6 @@ size_t models_free_part(J3DModelData* data) {
     s_partHeaps.erase(it);
     s_looseData.erase(data);
     s_fresh.erase(data);
-    s_puppetWarpData.erase(data);
     heap->destroy();
     return bytes;
 }
@@ -651,7 +375,6 @@ J3DModelData* load_bmd_with_warp(const char* path, const char* who) {
     const std::streamoff size = file.tellg();
     if (size <= 64 || size > 64 * 1024 * 1024) return nullptr;
     file.seekg(0);
-    ensure_system_heap_capacity();
     JKRHeap* root = JKRHeap::getRootHeap();
     if (root == nullptr) root = JKRHeap::getSystemHeap();
     JKRHeap* heap = root != nullptr ? part_heap_for(root, size, path) : nullptr;
@@ -667,7 +390,7 @@ J3DModelData* load_bmd_with_warp(const char* path, const char* who) {
     J3DModelData* data = dRes_info_c::loaderBasicBmd(type, buffer);
     if (previous != nullptr) previous->becomeCurrentHeap();
     if (data == nullptr || data->getMaterialNum() == 0 || data->getMaterialNodePointer(0) == nullptr) {
-        coop_log::warn("model_manager: [models] '{}' warp load failed, using plain copy",
+        mm_log::warn("model_manager: [models] '{}' warp load failed, using plain copy",
             path);
         heap->destroy();
         return nullptr;
@@ -676,11 +399,11 @@ J3DModelData* load_bmd_with_warp(const char* path, const char* who) {
     static_cast<JKRSolidHeap*>(heap)->adjustSize();
     s_partHeaps[data] = heap;
     if (type_has_warp(type)) {
-        coop_log::info("model_manager: [models] loaded '{}' for {} (warp material)", path, who);
+        mm_log::info("model_manager: [models] loaded '{}' for {} (warp material)", path, who);
     } else {
 
         s_looseData.insert(data);
-        coop_log::info("model_manager: [models] loaded '{}' for {} (no warp)", path, who);
+        mm_log::info("model_manager: [models] loaded '{}' for {} (no warp)", path, who);
     }
     remember_own_anms(data);
     return data;
@@ -690,162 +413,7 @@ J3DModelData* loadBmdDataForLink(const char* path) {
     return load_bmd_with_warp(path, "you");
 }
 
-J3DModelData* loadBmdDataForPuppet(const char* path) {
-    J3DModelData* data = load_bmd_with_warp(path, "other players");
-    if (data == nullptr) return nullptr;
-
-    if (!type_has_warp(game_bmd_type(path))) return data;
-    dRes_info_c::offWarpMaterial(data);
-    s_puppetWarpData.insert(data);
-    return data;
-}
-
-J3DModel* modelFromData(J3DModelData* data, cXyz scale) {
-    if (data == nullptr) return nullptr;
-    J3DModel* model = coop_create_model(data, 0x80000, kCoopDifferedDlistFlags);
-    if (model == nullptr) {
-        coop_log::warn("model_manager: [models] mDoExt_J3DModel__create returned null");
-        return nullptr;
-    }
-    model->setBaseScale(scale);
-    return model;
-}
-
-J3DModel* loadBmdFromFile(const char* path, cXyz scale) {
-    return modelFromData(loadBmdDataFromFile(path), scale);
-}
-
-J3DModel* loadBmdFromArcIdx(const char* arcName, int resIndex, cXyz scale) {
-    if (arcName == nullptr) return nullptr;
-
-    char cleanArc[64];
-    normalizeArcName(arcName, cleanArc, sizeof(cleanArc));
-
-    if (loadObjectArchive(cleanArc) != 0) {
-        return nullptr;
-    }
-
-    void* res = dComIfG_getObjectRes(cleanArc, resIndex);
-    if (res == nullptr) {
-        coop_log::warn("model_manager: [models] index {} not found in '{}'", resIndex, cleanArc);
-        return nullptr;
-    }
-
-    J3DModelData* modelData = static_cast<J3DModelData*>(res);
-    if (modelData->getMaterialNum() == 0 || modelData->getShapeTable() == nullptr ||
-        modelData->getShapeTable()->getShapeNum() == 0 ||
-        modelData->getMaterialNodePointer(0) == nullptr) {
-        coop_log::warn("model_manager: [models] index {} in '{}' failed sanity check", resIndex, cleanArc);
-        return nullptr;
-    }
-
-    J3DModel* model = coop_create_model(modelData, 0x80000, kCoopDifferedDlistFlags);
-    if (model != nullptr) {
-        model->setBaseScale(scale);
-    }
-    return model;
-}
-
-void renderModelAtMtx(J3DModel* model, MtxP mtx, mDoExt_bckAnm* bck) {
-    if (model == nullptr) return;
-
-    if (bck != nullptr) {
-        bck->play();
-        bck->entry(model->getModelData());
-    }
-
-    model->setBaseTRMtx(mtx);
-    model->calc();
-
-    daAlink_c* alink = daAlink_getAlinkActorClass();
-    if (alink != nullptr) {
-        g_env_light.settingTevStruct_colget_player(&alink->tevStr);
-        g_env_light.setLightTevColorType_MAJI(model, &alink->tevStr);
-    }
-
-    coop_model_update_dl(model, "render");
-}
-
-JKRHeap* private_arc_heap_peek();
-JKRHeap* private_arc_heap();
-JKRHeap* private_model_heap();
-JKRHeap* private_model_heap_peek();
-std::string coop_mem_status();
-
-namespace {
-struct ModelHeap {
-    J3DModel* model = nullptr;
-    JKRSolidHeap* heap = nullptr;
-};
-const int kModelHeapMax = 1024;
-ModelHeap s_modelHeaps[kModelHeapMax];
-int s_modelHeapFallbacks = 0;
-}
-
-J3DModel* coop_create_model(J3DModelData* data, u32 modelFlag, u32 differedDlistFlag) {
-    if (data == nullptr) return nullptr;
-
-    differedDlistFlag |= J3DDiffFlag_KonstColor;
-
-    const u32 kModelHeapSize = 2u * 1024u * 1024u;
-    const u32 kReserve = 2u * 1024u * 1024u;
-    JKRHeap* parent = private_model_heap();
-    int slot = -1;
-    for (int i = 0; i < kModelHeapMax; ++i) {
-        if (s_modelHeaps[i].model == nullptr) {
-            slot = i;
-            break;
-        }
-    }
-    if (parent == nullptr || slot < 0 || parent->getFreeSize() < kModelHeapSize + kReserve) {
-
-        JKRHeap* current = JKRHeap::getCurrentHeap();
-        const bool roomy = current != nullptr && current->getFreeSize() >= static_cast<int>(kReserve * 4u);
-        if (s_modelHeapFallbacks++ < 4) {
-            coop_log::warn("model_manager: [models] no room for model heap ({}), {} | [MEM] {}", slot < 0 ? "table full" : "heap low",
-                roomy ? "using fallback" : "skipped", coop_mem_status());
-        }
-        if (!roomy) return nullptr;
-        J3DModel* fallback = mDoExt_J3DModel__create(data, modelFlag, differedDlistFlag);
-        note_model_made(fallback, data);
-        return fallback;
-    }
-
-    const u32 kSizes[] = {512u * 1024u, kModelHeapSize};
-    JKRSolidHeap* heap = nullptr;
-    J3DModel* model = nullptr;
-    for (u32 size : kSizes) {
-        heap = JKRSolidHeap::create(size, parent, false);
-        if (heap == nullptr) continue;
-        JKRHeap* previous = heap->becomeCurrentHeap();
-        model = mDoExt_J3DModel__create(data, modelFlag, differedDlistFlag);
-        if (previous != nullptr) previous->becomeCurrentHeap();
-        if (model != nullptr) break;
-        heap->destroy();
-        heap = nullptr;
-    }
-    if (model == nullptr) return nullptr;
-    heap->adjustSize();
-    s_modelHeaps[slot].model = model;
-    s_modelHeaps[slot].heap = heap;
-    note_model_made(model, data);
-    return model;
-}
-
-void coop_free_model(J3DModel* model) {
-    if (model == nullptr) return;
-    note_model_freed(model);
-    for (ModelHeap& m : s_modelHeaps) {
-        if (m.model != model) continue;
-
-        m.heap->destroy();
-        m = ModelHeap{};
-        return;
-    }
-    JKR_DELETE(model);
-}
-
-std::string coop_mem_status() {
+std::string mm_mem_status() {
 
     const auto kb = [](JKRHeap* h, char* out, size_t n) {
         if (h == nullptr) {
@@ -855,52 +423,18 @@ std::string coop_mem_status() {
         std::snprintf(out, n, "%ld/%ldK", static_cast<long>(h->getTotalFreeSize() / 1024),
             static_cast<long>(h->getFreeSize() / 1024));
     };
-    char cur[32], sys[32], zel[32], game[32], arc[32], ours[32], mdl[32], root[32];
+    char cur[32], sys[32], zel[32], game[32], arc[32], root[32];
     JKRHeap* current = JKRHeap::getCurrentHeap();
     kb(current, cur, sizeof(cur));
     kb(JKRHeap::getSystemHeap(), sys, sizeof(sys));
     kb(mDoExt_getZeldaHeap(), zel, sizeof(zel));
     kb(mDoExt_getGameHeap(), game, sizeof(game));
     kb(mDoExt_getArchiveHeap(), arc, sizeof(arc));
-    kb(private_arc_heap_peek(), ours, sizeof(ours));
-    kb(private_model_heap_peek(), mdl, sizeof(mdl));
     kb(JKRHeap::getRootHeap(), root, sizeof(root));
     char buf[320];
     std::snprintf(buf, sizeof(buf),
-        "current=%s:%s system=%s zelda=%s game=%s archive=%s ours=%s models=%s root=%s",
+        "current=%s:%s system=%s zelda=%s game=%s archive=%s root=%s",
         current != nullptr && current->getName() != nullptr ? current->getName() : "?", cur, sys,
-        zel, game, arc, ours, mdl, root);
+        zel, game, arc, root);
     return buf;
-}
-
-void ensure_system_heap_capacity() {
-    static bool s_done = false;
-    if (s_done) return;
-
-    JKRHeap* sysHeap = JKRHeap::getSystemHeap();
-    JKRHeap* rootHeap = JKRHeap::getRootHeap();
-    if (sysHeap == nullptr || rootHeap == nullptr) {
-        return;
-    }
-
-    if (sysHeap->getFreeSize() < 4 * 1024 * 1024) {
-
-        const u32 kRootMargin = 8 * 1024 * 1024;
-        u32 targetSize = 32 * 1024 * 1024;
-        u32 rootFree = rootHeap->getFreeSize();
-        if (rootFree < targetSize + kRootMargin) {
-            targetSize = (rootFree > kRootMargin) ? (rootFree - kRootMargin) : 0;
-        }
-
-        if (targetSize >= 4 * 1024 * 1024) {
-            JKRExpHeap* newSysHeap = JKRExpHeap::create(targetSize, rootHeap, false);
-            if (newSysHeap != nullptr) {
-                newSysHeap->setName("ExpandedSysHeap");
-                JKRHeap::setSystemHeap(newSysHeap);
-                s_done = true;
-                coop_log::info("model_manager: [models] system heap expanded to {} MB (was {} KB free)",
-                    targetSize / (1024 * 1024), sysHeap->getFreeSize() / 1024);
-            }
-        }
-    }
 }

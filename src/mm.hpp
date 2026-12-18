@@ -55,11 +55,6 @@ enum SkinChoiceSlot {
     kSkinChoiceFirstItem = kSkinChoiceWoodSword,
 };
 
-struct SkinChoices {
-    char name[kSkinChoiceCount][kSkinNameMax];
-    uint32_t hash[kSkinChoiceCount];
-};
-
 enum SkinPart {
     kSkinPartBody = 0,
     kSkinPartFace,
@@ -73,7 +68,6 @@ enum SkinPart {
 void skins_init();
 void skins_refresh();
 int skins_count();
-bool skins_hidden(int index);
 const char* skins_name(int index);
 std::string skins_parts_text(int index);
 
@@ -91,11 +85,8 @@ void skins_outfit_list(int index, std::vector<std::string>& out);
 
 std::string skins_folder_path();
 
-const char* const kCoopShippedModelsVersion = "4";
 
-void skins_cycle_update();
 
-void skins_outfit_cycle_update();
 
 bool skins_local_disabled();
 
@@ -124,7 +115,6 @@ bool models_part_in_use(J3DModelData* data);
 bool models_link_settled();
 size_t models_free_part(J3DModelData* data);
 void skins_set_local_slot(int slot, const char* name);
-void skins_local_choices(SkinChoices* out);
 
 void skins_set_local_all(const char* name);
 
@@ -132,20 +122,13 @@ bool skins_all_same(const char* name);
 
 const char* skins_slot_label(int slot);
 
-ConfigVarHandle skins_files_var();
-void skins_files_changed();
 
-const char* const kSilentVoice = "Silent";
 
 // ---- compat layer (mm_compat.cpp): things Crests of Courage had elsewhere ----
-void coop_toast(const char* title, const char* body);
+void mm_toast(const char* title, const char* body);
 void colors_invalidate_self();
-void coop_debug_force_transform();
-std::string coop_mem_status();
-class JKRHeap* private_arc_heap_peek();
-bool skins_have(const char* name, uint32_t hash);
+std::string mm_mem_status();
 
-J3DModel* skins_part_model(const char* name, int outfit, int part, float scale);
 
 class J3DModelData;
 J3DModelData* skins_equipment_data(const char* name, const char* file);
@@ -162,9 +145,37 @@ J3DModelData* skins_local_cutscene_data(const char* file);
 int local_skin_outfit();
 void local_skin_rebuild_link();
 void local_skin_suppress(bool suppress);
-bool coop_local_models_unsafe();
+bool mm_local_models_unsafe();
 void skins_retry_tick(bool sceneChanged);
 bool skins_choice_available();
+ConfigVarHandle skins_margin_var();
+ConfigVarHandle skins_system_heap_var();
+
+// per-part mixing: which model supplies body/face/head/hands of an outfit
+std::string skins_part_choice(int outfit, int part);
+std::string skins_part_skin(int outfit, int part);
+void skins_set_part_choice(int outfit, int part, const char* name);
+bool skins_covers_part(const char* name, int outfit, int part);
+void skins_clear_part_choices(int outfit);
+
+// colors
+void colors_register_vars();
+void colors_init();
+void colors_update();
+int colors_slot_count();
+const char* colors_slot_label(int slot);
+const char* colors_slot_group(int slot);
+ConfigVarHandle colors_slot_var(int slot);
+void colors_reset_mine();
+void colors_detach_local_models();
+
+inline bool mm_ptr_looks_live(const void* ptr) {
+    uintptr_t v = reinterpret_cast<uintptr_t>(ptr);
+#if defined(__aarch64__) || defined(_M_ARM64)
+    v &= 0x00FFFFFFFFFFFFFFull;
+#endif
+    return v >= 0x10000ull && v < 0x0001000000000000ull && (v & 3) == 0;
+}
 void skins_retry_tick(bool sceneChanged);
 void mm_local_init();
 void mm_local_update();

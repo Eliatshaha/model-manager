@@ -22,6 +22,7 @@ add_mod(model_manager
              src/mm_local.cpp
              src/mm_compat.cpp
              src/util.cpp
+             src/colors.cpp
     MOD_JSON mod.json
 )
 

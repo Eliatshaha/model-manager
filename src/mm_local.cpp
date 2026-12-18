@@ -87,7 +87,7 @@ void log_refusal_once(const std::string& key, const std::string& message) {
         if (k == key) return;
     }
     if (s_seen.size() < 256) s_seen.push_back(key);
-    coop_log::warn("{}", message);
+    mm_log::warn("{}", message);
 }
 
 bool skin_fits_counts(J3DModelData* mine, u16 refJoints, u16 refMats, const char* what) {
@@ -181,7 +181,7 @@ void repair_skin_tpose() {
     if (body->getJointNodePointer(0)->getMtxCalc() == static_cast<J3DMtxCalc*>(me->field_0x1f20)) return;
     static int s_logged = 0;
     if (s_logged++ < 10) {
-        coop_log::info("model_manager: [SKIN-ANM] body lost its animation in {:.8}, hooked again ({})",
+        mm_log::info("model_manager: [SKIN-ANM] body lost its animation in {:.8}, hooked again ({})",
             dComIfGp_getStartStageName(), me->checkWolf() ? "wolf" : "human");
     }
     if (me->checkWolf()) {
@@ -208,7 +208,7 @@ void local_skin_suppress(bool suppress) {
     s_suppress = suppress;
 }
 
-bool coop_local_models_unsafe() {
+bool mm_local_models_unsafe() {
     daAlink_c* alink = daAlink_getAlinkActorClass();
     return alink != nullptr && alink->mClothesChangeWaitTimer != 0;
 }
@@ -220,7 +220,7 @@ void local_skin_rebuild_link() {
     if (alink == nullptr) return;
     if (alink->mClothesChangeWaitTimer != 0) return;
     if (alink->checkWolf()) {
-        coop_log::info("model_manager: [SKIN] model change deferred until human");
+        mm_log::info("model_manager: [SKIN] model change deferred until human");
         return;
     }
     alink->setClothesChange(0);
@@ -246,8 +246,7 @@ void mm_local_update() {
 
     repair_skin_tpose();
     if (me != nullptr) skins_warn_update(local_skin_outfit());
-    skins_cycle_update();
-    skins_outfit_cycle_update();
+    colors_update();
 
     if (s_tick % 60 == 0) {
         static char s_lastStage[9] = {};
@@ -260,7 +259,7 @@ void mm_local_update() {
         }
         if (me != nullptr) skins_retry_tick(changed);
     }
-    if (s_tick % 1200 == 0) coop_log::info("model_manager: [MEM] {}", coop_mem_status());
+    if (s_tick % 1200 == 0) mm_log::info("model_manager: [MEM] {}", mm_mem_status());
 }
 
 void mm_local_init() {
@@ -291,7 +290,7 @@ void mm_local_init() {
             *result = mine;
             return HOOK_SKIP_ORIGINAL;
         });
-    coop_log::info("model_manager: [SKIN] held-item hook {}",
+    mm_log::info("model_manager: [SKIN] held-item hook {}",
         aramResult == MOD_OK ? "attached" : "FAILED - held items will stay the game's own");
 
     mods::hook::add_post<LocalSkinResByNameHook>([](ModContext*, void* args, void* retval, void*) {
@@ -323,6 +322,6 @@ void mm_local_init() {
             models_link_rebuilding();
             return HOOK_CONTINUE;
         });
-    coop_log::info("model_manager: [SKIN] player hooks installed (alink destructor hook={})",
+    mm_log::info("model_manager: [SKIN] player hooks installed (alink destructor hook={})",
         static_cast<int>(dtorResult));
 }

@@ -9,8 +9,6 @@
 #include "mods/service.hpp"
 #include "mods/svc/config.h"
 #include "mods/svc/host.h"
-#include "mods/svc/overlay.h"
-#include "mods/svc/resource.h"
 
 #include "d/actor/d_a_alink.h"
 #include "d/d_com_inf_game.h"
@@ -32,14 +30,14 @@
 #endif
 
 #if defined(_WIN32) || (defined(__APPLE__) && TARGET_OS_OSX) ||     (defined(__linux__) && !defined(__ANDROID__))
-#define COOP_HAS_FILE_MANAGER 1
+#define MM_HAS_FILE_MANAGER 1
 #else
-#define COOP_HAS_FILE_MANAGER 0
+#define MM_HAS_FILE_MANAGER 0
 #endif
 
 namespace {
 
-const bool kCanOpenFolder = COOP_HAS_FILE_MANAGER != 0;
+const bool kCanOpenFolder = MM_HAS_FILE_MANAGER != 0;
 
 const char* const kPartFile[kSkinPartCount] = {
     "body.bmd", "face.bmd", "head.bmd", "hands.bmd", "sword.bmd", "shield.bmd"};
@@ -57,14 +55,6 @@ struct Skin {
 
     bool hasEquipment = false;
     bool hasCutscenes = false;
-    bool hasVoice = false;
-    uint32_t hash = 0;
-
-    bool builtin = false;
-
-    bool hidden = false;
-
-    bool silentVoice = false;
 };
 
 std::vector<Skin> s_skins;
@@ -148,7 +138,6 @@ const EquipSlotFile kEquipSlotFiles[] = {
 
 };
 ConfigVarHandle s_slotVar[kSkinChoiceCount] = {};
-ConfigVarHandle s_filesVar = 0;
 
 bool models_dir(std::filesystem::path& out) {
     if (svc_host == nullptr || !SERVICE_HAS(svc_host, HostService, data_dir)) return false;
@@ -194,13 +183,10 @@ bool scan_one(const std::filesystem::path& path, Skin& skin) {
             kOutfitDir[o][0] == '\0' ? path : path / kOutfitDir[o];
         for (int i = 0; i < kSkinPartCount; ++i) {
             std::error_code fec;
-            const auto size = std::filesystem::file_size(dir / kPartFile[i], fec);
+            std::filesystem::file_size(dir / kPartFile[i], fec);
             if (fec) continue;
             skin.has[o][i] = true;
             any = true;
-
-            skin.hash = skin.hash * 31u + static_cast<uint32_t>(size) +
-                        static_cast<uint32_t>(i * 8 + o);
         }
     }
     std::error_code dec;
@@ -208,9 +194,8 @@ bool scan_one(const std::filesystem::path& path, Skin& skin) {
         !std::filesystem::is_empty(path / "equipment", dec);
     skin.hasCutscenes = is_directory_ci(path / "cutscene", dec) && !dec &&
         !std::filesystem::is_empty(path / "cutscene", dec);
-    skin.hasVoice = exists_ci(path / "voices.bin", dec) && !dec;
 
-    return any || skin.hasEquipment || skin.hasCutscenes || skin.hasVoice;
+    return any || skin.hasEquipment || skin.hasCutscenes;
 }
 
 void scan_dir(const std::filesystem::path& dir, int& count) {
@@ -228,24 +213,6 @@ void scan_dir(const std::filesystem::path& dir, int& count) {
     }
 }
 
-[[maybe_unused]] const char* const kByGame = "Game";
-
-[[maybe_unused]] void add_builtin(const char* name, const char* author, const char* about, int first, int last,
-    bool equipment, uint32_t hash, bool silentVoice, bool hidden) {
-    Skin skin;
-    skin.name = name;
-    skin.title = name;
-    skin.author = author;
-    skin.about = about;
-    skin.builtin = true;
-    for (int o = first; o <= last; ++o) skin.has[o][kSkinPartBody] = true;
-    skin.hasEquipment = equipment;
-    skin.hash = hash;
-    skin.silentVoice = silentVoice;
-    skin.hidden = hidden;
-    s_skins.push_back(skin);
-}
-
 void rescan() {
     s_skins.clear();
     s_scanned = true;
@@ -257,7 +224,7 @@ void rescan() {
     if (models_dir(dir)) scan_dir(dir, found);
     std::sort(s_skins.begin(), s_skins.end(),
         [](const Skin& a, const Skin& b) { return a.name < b.name; });
-    coop_log::info("model_manager: [SKIN] {} model(s) in {}", s_skins.size(), path_text(dir));
+    mm_log::info("model_manager: [SKIN] {} model(s) in {}", s_skins.size(), path_text(dir));
 }
 
 const Skin* find(const char* name) {
@@ -288,97 +255,18 @@ void forget_failures() {
 
 }
 
-std::vector<OverlayHandle> s_overlays;
-
-void clear_overlays() {
-    if (svc_overlay == nullptr) return;
-    for (OverlayHandle h : s_overlays) svc_overlay->remove(mod_ctx, h);
-    s_overlays.clear();
-}
-
-void apply_overlays() {
-    clear_overlays();
-}
-
-void unpack_shipped_models();
-
-ConfigVarHandle s_cycleVar = 0;
-ConfigVarHandle s_outfitCycleVar = 0;
 ConfigVarHandle s_noLocalSkinVar = 0;
 ConfigVarHandle s_marginVar = 0;
+ConfigVarHandle s_sysHeapVar = 0;
 
-void skins_cycle_update() {
-    const int64_t period = cfg_int(s_cycleVar, 0);
-    if (period <= 0) return;
-    static int tick = 0;
-    if (++tick < period) return;
-    tick = 0;
-
-    const int count = skins_count();
-    if (count <= 0) return;
-    static int next = 0;
-    const std::string want = (next == 0) ? std::string("") : std::string(skins_name(next - 1));
-    next = (next + 1) % (count + 1);
-    coop_log::info("model_manager: [SKIN-CYCLE] switching to '{}'", want.empty() ? "Default" : want);
-    skins_set_local_all(want.c_str());
-}
-
-const int kOutfitSettleTicks = 90;
-
-void skins_outfit_cycle_update() {
-    const int64_t period = cfg_int(s_outfitCycleVar, 0);
-    if (period <= 0) return;
-    daAlink_c* alink = daAlink_getAlinkActorClass();
-    if (alink == nullptr) return;
-
-    static int settle = 0;
-
-    static daAlink_c* s_lastAlink = nullptr;
-    if (alink != s_lastAlink || dComIfGp_isEnableNextStage() || alink->mClothesChangeWaitTimer != 0) {
-        s_lastAlink = alink;
-        settle = kOutfitSettleTicks;
-        return;
-    }
-    if (settle > 0) {
-        --settle;
-        return;
-    }
-
-    static int tick = 0;
-    if (++tick < period) return;
-    tick = 0;
-    settle = kOutfitSettleTicks;
-
-    if (alink->checkWolf()) {
-        coop_log::info("model_manager: [OUTFIT-CYCLE] transforming back");
-        coop_debug_force_transform();
-        return;
-    }
-
-    static const u8 kWear[] = {
-        dItemNo_WEAR_KOKIRI_e,
-        dItemNo_WEAR_CASUAL_e,
-        dItemNo_WEAR_ZORA_e,
-    };
-    const int wearCount = static_cast<int>(sizeof(kWear) / sizeof(kWear[0]));
-    static int next = 0;
-    if (next == wearCount) {
-        next = 0;
-        coop_log::info("model_manager: [OUTFIT-CYCLE] transforming");
-        coop_debug_force_transform();
-        return;
-    }
-    const u8 want = kWear[next];
-    ++next;
-    coop_log::info("model_manager: [OUTFIT-CYCLE] changing clothes to item {}", static_cast<int>(want));
-    dComIfGs_setSelectEquipClothes(want);
-    alink->setClothesChange(0);
-}
+// Per-part choices (outfit x body/face/head/hands). Empty = the model chosen for the whole outfit.
+const int kMixParts = 4;
+const char* const kOutfitVarName[kSkinOutfitCount] = {"hero", "ordon", "zora", "magic", "wolf"};
+const char* const kPartVarName[kMixParts] = {"body", "face", "head", "hands"};
+ConfigVarHandle s_partVar[kSkinOutfitCount][kMixParts] = {};
 
 void skins_init() {
     models_warp_guard_init();
-    models_draw_guard_init();
-    unpack_shipped_models();
     for (int i = 0; i < kSkinChoiceCount; ++i) {
         ConfigVarDesc desc = CONFIG_VAR_DESC_INIT;
         desc.name = kSlotVarName[i];
@@ -387,28 +275,10 @@ void skins_init() {
         if (svc_config == nullptr ||
             svc_config->register_var(mod_ctx, &desc, &s_slotVar[i]) != MOD_OK) {
             s_slotVar[i] = 0;
-            coop_log::warn("model_manager: [SKIN] could not register the config variable '{}': "
+            mm_log::warn("model_manager: [SKIN] could not register the config variable '{}': "
                            "choosing a model for that slot will not work", kSlotVarName[i]);
         }
     }
-    ConfigVarDesc cycle = CONFIG_VAR_DESC_INIT;
-    cycle.name = "debug_skin_cycle_ticks";
-    cycle.type = CONFIG_VAR_INT;
-    cycle.default_int = 0;
-    if (svc_config == nullptr ||
-        svc_config->register_var(mod_ctx, &cycle, &s_cycleVar) != MOD_OK) {
-        s_cycleVar = 0;
-    }
-
-    ConfigVarDesc outfitCycle = CONFIG_VAR_DESC_INIT;
-    outfitCycle.name = "debug_outfit_cycle_ticks";
-    outfitCycle.type = CONFIG_VAR_INT;
-    outfitCycle.default_int = 0;
-    if (svc_config == nullptr ||
-        svc_config->register_var(mod_ctx, &outfitCycle, &s_outfitCycleVar) != MOD_OK) {
-        s_outfitCycleVar = 0;
-    }
-
     ConfigVarDesc noLocal = CONFIG_VAR_DESC_INIT;
     noLocal.name = "debug_no_local_skin";
     noLocal.type = CONFIG_VAR_BOOL;
@@ -421,160 +291,36 @@ void skins_init() {
     ConfigVarDesc margin = CONFIG_VAR_DESC_INIT;
     margin.name = "heap_margin_mb";
     margin.type = CONFIG_VAR_INT;
-    margin.default_int = 4;
+    margin.default_int = 0;
     if (svc_config == nullptr || svc_config->register_var(mod_ctx, &margin, &s_marginVar) != MOD_OK) {
         s_marginVar = 0;
     }
 
-    ConfigVarDesc files = CONFIG_VAR_DESC_INIT;
-    files.name = "model_files";
-    files.type = CONFIG_VAR_BOOL;
-    files.default_bool = false;
-    if (svc_config == nullptr || svc_config->register_var(mod_ctx, &files, &s_filesVar) != MOD_OK) {
-        s_filesVar = 0;
+    ConfigVarDesc sysHeap = CONFIG_VAR_DESC_INIT;
+    sysHeap.name = "use_system_heap";
+    sysHeap.type = CONFIG_VAR_BOOL;
+    sysHeap.default_bool = true;
+    if (svc_config == nullptr || svc_config->register_var(mod_ctx, &sysHeap, &s_sysHeapVar) != MOD_OK) {
+        s_sysHeapVar = 0;
     }
+
+    // Per-part choices: which model supplies body / face / head / hands of each outfit.
+    for (int o = 0; o < kSkinOutfitCount; ++o) {
+        for (int p = 0; p < kMixParts; ++p) {
+            s_partVar[o][p] = 0;
+            if (o == kSkinOutfitWolf && p != kSkinPartBody) continue;  // the wolf is a single body
+            const std::string name = std::string("part_") + kOutfitVarName[o] + "_" + kPartVarName[p];
+            ConfigVarDesc desc = CONFIG_VAR_DESC_INIT;
+            desc.name = name.c_str();
+            desc.type = CONFIG_VAR_STRING;
+            desc.default_string = "";
+            if (svc_config == nullptr || svc_config->register_var(mod_ctx, &desc, &s_partVar[o][p]) != MOD_OK) {
+                s_partVar[o][p] = 0;
+            }
+        }
+    }
+
     rescan();
-    apply_overlays();
-}
-
-namespace {
-
-std::string shipped_key(std::string rel) {
-    for (char& c : rel) {
-        c = c == '\\' ? '/' : static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    }
-    return rel;
-}
-
-int clean_shipped_leftovers(const std::filesystem::path& dir,
-                            const std::vector<std::string>& shipped,
-                            const std::vector<std::string>& folders) {
-    int removed = 0;
-    std::error_code ec;
-    for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
-        std::error_code tec;
-        if (!entry.is_directory(tec)) continue;
-        const std::string folder = shipped_key(path_text(entry.path().filename()));
-        if (std::find(folders.begin(), folders.end(), folder) == folders.end()) continue;
-
-        std::vector<std::filesystem::path> stale;
-        std::vector<std::filesystem::path> subdirs;
-        std::error_code wec;
-        for (auto it = std::filesystem::recursive_directory_iterator(entry.path(), wec);
-             !wec && it != std::filesystem::recursive_directory_iterator(); it.increment(wec)) {
-            if (it->is_directory(tec)) {
-                subdirs.push_back(it->path());
-                continue;
-            }
-            const std::string name = path_text(it->path().filename());
-
-            if (name.empty() || name[0] == '.') continue;
-            std::error_code rec;
-            const std::string key =
-                shipped_key(std::filesystem::relative(it->path(), dir, rec).generic_string());
-            if (rec) continue;
-            if (std::find(shipped.begin(), shipped.end(), key) == shipped.end()) {
-                stale.push_back(it->path());
-            }
-        }
-        for (const auto& path : stale) {
-            std::error_code rec;
-            if (std::filesystem::remove(path, rec)) {
-                ++removed;
-                coop_log::info("model_manager: [SKIN] removed leftover '{}'", path_text(path));
-            }
-        }
-
-        std::sort(subdirs.begin(), subdirs.end(), [](const auto& a, const auto& b) {
-            return a.native().size() > b.native().size();
-        });
-        for (const auto& sub : subdirs) {
-            std::error_code rec;
-            if (std::filesystem::is_empty(sub, rec) && !rec) std::filesystem::remove(sub, rec);
-        }
-    }
-    return removed;
-}
-
-}
-
-void unpack_shipped_models() {
-    if (svc_resource == nullptr) return;
-    std::filesystem::path dir;
-    if (!models_dir(dir)) return;
-
-    const std::string stamp = std::string("crests ") + kCoopShippedModelsVersion;
-    const std::filesystem::path marker = dir / ".shipped";
-    {
-        std::ifstream have(marker);
-        std::string line;
-        if (have && std::getline(have, line) && line == stamp) return;
-    }
-
-    ResourceBuffer index = RESOURCE_BUFFER_INIT;
-    if (svc_resource->load(mod_ctx, "models/index.txt", &index) != MOD_OK || index.data == nullptr) {
-        coop_log::info("model_manager: [SKIN] no models ship with this build");
-        return;
-    }
-    const std::string list(static_cast<const char*>(index.data), index.size);
-    svc_resource->free(mod_ctx, &index);
-
-    int written = 0;
-    int failed = 0;
-
-    std::vector<std::string> shipped;
-    std::vector<std::string> shippedFolders;
-    size_t at = 0;
-    while (at < list.size()) {
-        size_t nl = list.find('\n', at);
-        if (nl == std::string::npos) nl = list.size();
-        std::string rel = list.substr(at, nl - at);
-        at = nl + 1;
-        while (!rel.empty() && (rel.back() == '\r' || rel.back() == ' ')) rel.pop_back();
-        if (rel.empty() || rel[0] == '#') continue;
-
-        if (rel.find("..") != std::string::npos || rel.find(':') != std::string::npos ||
-            rel[0] == '/' || rel[0] == '\\') {
-            continue;
-        }
-
-        shipped.push_back(shipped_key(rel));
-        const std::string& key = shipped.back();
-        const size_t slash = key.find('/');
-        if (slash != std::string::npos) {
-            const std::string folder = key.substr(0, slash);
-            if (std::find(shippedFolders.begin(), shippedFolders.end(), folder) ==
-                shippedFolders.end()) {
-                shippedFolders.push_back(folder);
-            }
-        }
-
-        ResourceBuffer file = RESOURCE_BUFFER_INIT;
-        if (svc_resource->load(mod_ctx, ("models/" + rel).c_str(), &file) != MOD_OK) {
-            ++failed;
-            continue;
-        }
-        const std::filesystem::path out = dir / std::filesystem::path(rel);
-        std::error_code ec;
-        std::filesystem::create_directories(out.parent_path(), ec);
-        std::ofstream dst(out, std::ios::binary | std::ios::trunc);
-        if (dst && file.data != nullptr && file.size > 0) {
-            dst.write(static_cast<const char*>(file.data), static_cast<std::streamsize>(file.size));
-        }
-        if (dst) {
-            ++written;
-        } else {
-            ++failed;
-        }
-        svc_resource->free(mod_ctx, &file);
-    }
-
-    const int removed = failed == 0 ? clean_shipped_leftovers(dir, shipped, shippedFolders) : 0;
-
-    std::ofstream(marker, std::ios::trunc) << stamp << "\n";
-    coop_log::info(
-        "model_manager: [SKIN] unpacked {} shipped files into {} (failed={} removed={})",
-        written, path_text(dir), failed, removed);
 }
 
 void skins_refresh() {
@@ -585,11 +331,6 @@ void skins_refresh() {
 int skins_count() {
     if (!s_scanned) rescan();
     return static_cast<int>(s_skins.size());
-}
-
-bool skins_hidden(int index) {
-    if (!s_scanned) rescan();
-    return index >= 0 && index < static_cast<int>(s_skins.size()) && s_skins[index].hidden;
 }
 
 const char* skins_name(int index) {
@@ -757,7 +498,7 @@ bool skins_can_open_folder() {
 
 void skins_open_folder() {
     if (!kCanOpenFolder) return;
-#if COOP_HAS_FILE_MANAGER
+#if MM_HAS_FILE_MANAGER
     const std::string dir = skins_folder_path();
     if (dir.empty()) return;
 #if defined(_WIN32)
@@ -780,14 +521,6 @@ std::string skins_folder_path() {
     return path_text(dir);
 }
 
-ConfigVarHandle skins_files_var() {
-    return s_filesVar;
-}
-
-void skins_files_changed() {
-    apply_overlays();
-}
-
 const char* skins_slot_label(int slot) {
     if (slot < 0 || slot >= kSkinChoiceCount) return "";
     return kSlotLabel[slot];
@@ -798,27 +531,8 @@ std::string skins_local_slot(int slot) {
     return cfg_string(s_slotVar[slot], "");
 }
 
-void skins_local_choices(SkinChoices* out) {
-    if (out == nullptr) return;
-    std::memset(out, 0, sizeof(*out));
-    for (int i = 0; i < kSkinChoiceCount; ++i) {
-
-        if (i == kSkinChoiceVoice && skins_local_slot(i) == kSilentVoice) {
-            std::strncpy(out->name[i], kSilentVoice, kSkinNameMax - 1);
-            continue;
-        }
-        const Skin* skin = find(skins_local_slot(i).c_str());
-        if (skin == nullptr) continue;
-        std::strncpy(out->name[i], skin->name.c_str(), kSkinNameMax - 1);
-        out->hash[i] = skin->hash;
-    }
-}
-
-std::string preset_value(const char* name, int slot) {
-    const std::string value = name != nullptr ? name : "";
-    if (slot != kSkinChoiceVoice || value.empty()) return value;
-    const Skin* skin = find(name);
-    return skin != nullptr && skin->silentVoice ? std::string(kSilentVoice) : value;
+std::string preset_value(const char* name, int) {
+    return name != nullptr ? name : "";
 }
 
 bool skins_all_same(const char* name) {
@@ -835,7 +549,6 @@ bool skins_all_same(const char* name) {
 
 void after_choice_change() {
     forget_failures();
-    apply_overlays();
     local_skin_rebuild_link();
     colors_invalidate_self();
 }
@@ -845,11 +558,13 @@ void skins_set_local_slot(int slot, const char* name) {
         return;
     }
     svc_config->set_string(mod_ctx, s_slotVar[slot], name != nullptr ? name : "");
+    if (slot < kSkinOutfitCount) skins_clear_part_choices(slot);
     after_choice_change();
 }
 
 void skins_set_local_all(const char* name) {
     if (svc_config == nullptr) return;
+    skins_clear_part_choices(-1);
     for (int i = 0; i < kSkinChoiceCount; ++i) {
         if (s_slotVar[i] == 0) continue;
 
@@ -868,11 +583,6 @@ int skins_slot_for_outfit(int outfit) {
     case kSkinOutfitWolf: return kSkinChoiceWolf;
     default: return kSkinChoiceHero;
     }
-}
-
-bool skins_have(const char* name, uint32_t hash) {
-    const Skin* skin = find(name);
-    return skin != nullptr && skin->hash == hash;
 }
 
 J3DModelData* part_data(const char* name, int outfit, int part, bool forLink);
@@ -896,8 +606,7 @@ size_t skins_free_unused_parts(size_t want) {
             if (!models_link_settled()) continue;
             // Parts of the outfit being worn are protected. Parts of other outfits are not in use
             // right now and can be given back to make room; they reload when that outfit is worn.
-            if (p.outfit == local_skin_outfit() &&
-                skins_local_slot(skins_slot_for_outfit(p.outfit)) == p.skin) {
+            if (p.outfit == local_skin_outfit() && skins_part_skin(p.outfit, p.part) == p.skin) {
                 continue;
             }
         }
@@ -910,7 +619,7 @@ size_t skins_free_unused_parts(size_t want) {
     for (size_t i = s_loadedParts.size(); i-- > 0;) {
         if (drop[i]) s_loadedParts.erase(s_loadedParts.begin() + static_cast<std::ptrdiff_t>(i));
     }
-    if (count > 0) coop_log::info("model_manager: [SKIN] gave back {} unused part(s), {} KB", count, freed / 1024);
+    if (count > 0) mm_log::info("model_manager: [SKIN] gave back {} unused part(s), {} KB", count, freed / 1024);
     return freed;
 }
 
@@ -923,7 +632,7 @@ J3DModelData* part_data(const char* name, int outfit, int part, bool forLink) {
     if (outfit < 0 || outfit >= kSkinOutfitCount) return nullptr;
     const Skin* skin = find(name);
 
-    if (skin == nullptr || skin->builtin || !skin->has[outfit][part]) return nullptr;
+    if (skin == nullptr || !skin->has[outfit][part]) return nullptr;
 
     int priorAttempts = 0;
     for (size_t i = 0; i < s_loadedParts.size(); ++i) {
@@ -953,18 +662,18 @@ J3DModelData* part_data(const char* name, int outfit, int part, bool forLink) {
     loaded.forLink = forLink;
     loaded.attempts = priorAttempts;
 
-    loaded.data = forLink ? loadBmdDataForLink(file.c_str()) : loadBmdDataForPuppet(file.c_str());
+    loaded.data = loadBmdDataForLink(file.c_str());
     if (loaded.data == nullptr) loaded.data = loadBmdDataFromFile(file.c_str());
     loaded.lastAsked = std::chrono::steady_clock::now();
     if (loaded.data == nullptr) {
         const bool transient = models_last_load_no_room();
         note_failure(loaded, transient);
         if (transient) {
-            coop_log::warn("model_manager: [SKIN] '{}' {} not loaded: not enough memory right now "
+            mm_log::warn("model_manager: [SKIN] '{}' {} not loaded: not enough memory right now "
                            "(attempt {}), using the game part and retrying",
                 skin->name, kPartFile[part], loaded.attempts);
         } else {
-            coop_log::warn("model_manager: [SKIN] '{}' {} could not be loaded (permanent, see the lines above), "
+            mm_log::warn("model_manager: [SKIN] '{}' {} could not be loaded (permanent, see the lines above), "
                            "using the game part",
                 skin->name, kPartFile[part]);
         }
@@ -972,23 +681,18 @@ J3DModelData* part_data(const char* name, int outfit, int part, bool forLink) {
         return nullptr;
     }
     if (priorAttempts > 0) {
-        coop_log::info("model_manager: [SKIN] '{}' {} loaded after {} earlier attempt(s)", skin->name,
+        mm_log::info("model_manager: [SKIN] '{}' {} loaded after {} earlier attempt(s)", skin->name,
             kPartFile[part], priorAttempts);
     }
     s_loadedParts.push_back(loaded);
     return loaded.data;
 }
 
-J3DModel* skins_part_model(const char* name, int outfit, int part, float scale) {
-    J3DModelData* data = skins_part_data(name, outfit, part);
-    return data != nullptr ? modelFromData(data, cXyz(scale, scale, scale)) : nullptr;
-}
-
 J3DModelData* skins_local_cutscene_data(const char* file) {
     const std::string mine = skins_local_slot(skins_slot_for_outfit(local_skin_outfit()));
     if (mine.empty() || file == nullptr || file[0] == '\0') return nullptr;
     const Skin* skin = find(mine.c_str());
-    if (skin == nullptr || skin->builtin) return nullptr;
+    if (skin == nullptr) return nullptr;
 
     int priorAttempts = 0;
     for (size_t i = 0; i < s_loadedCutscenes.size(); ++i) {
@@ -1017,7 +721,7 @@ J3DModelData* skins_local_cutscene_data(const char* file) {
         const bool transient = existed && models_last_load_no_room();
         note_failure(loaded, transient);
         if (existed) {
-            coop_log::warn("model_manager: [SKIN] cutscene part '{}/{}' not loaded ({})", skin->name, file,
+            mm_log::warn("model_manager: [SKIN] cutscene part '{}/{}' not loaded ({})", skin->name, file,
                 transient ? "not enough memory, will retry" : "permanent");
         }
     }
@@ -1031,7 +735,7 @@ bool skins_local_disabled() {
 
 J3DModelData* skins_local_part_data(int outfit, int part) {
     if (skins_local_disabled()) return nullptr;
-    const std::string mine = skins_local_slot(skins_slot_for_outfit(outfit));
+    const std::string mine = skins_part_skin(outfit, part);
     if (mine.empty()) return nullptr;
     return part_data(mine.c_str(), outfit, part, true);
 }
@@ -1046,7 +750,6 @@ J3DModelData* equipment_data(const char* name, const char* file, bool forLink) {
     if (file == nullptr || file[0] == '\0') return nullptr;
     const Skin* skin = find(name);
     if (skin == nullptr) return nullptr;
-    if (skin->builtin) return nullptr;
     const std::string key =
         std::string(skin->name) + (forLink ? "/equipment-link/" : "/equipment/") + file;
     int priorAttempts = 0;
@@ -1068,15 +771,14 @@ J3DModelData* equipment_data(const char* name, const char* file, bool forLink) {
     bool existed = false;
     if (exists_ci(path, ec) && !ec) {
         existed = true;
-        loaded.data = forLink ? loadBmdDataForLink(path_text(path).c_str())
-                              : loadBmdDataForPuppet(path_text(path).c_str());
+        loaded.data = loadBmdDataForLink(path_text(path).c_str());
         if (loaded.data == nullptr) loaded.data = loadBmdDataFromFile(path_text(path).c_str());
     }
     if (loaded.data == nullptr) {
         const bool transient = existed && models_last_load_no_room();
         note_failure(loaded, transient);
         if (existed) {
-            coop_log::warn("model_manager: [SKIN] equipment '{}/{}' not loaded ({})", skin->name, file,
+            mm_log::warn("model_manager: [SKIN] equipment '{}/{}' not loaded ({})", skin->name, file,
                 transient ? "not enough memory, will retry" : "permanent");
         }
     }
@@ -1088,9 +790,6 @@ bool skins_ships_equipment_file(const char* name, const char* file) {
     if (!s_scanned) rescan();
     const Skin* skin = find(name);
     if (skin == nullptr || file == nullptr) return false;
-    if (skin->builtin) {
-        return false;
-    }
     std::error_code ec;
     const std::filesystem::path root(skin->path);
     if (exists_ci(root / "equipment" / file, ec) && !ec) return true;
@@ -1186,7 +885,7 @@ bool skins_covers_slot(const char* name, int slot) {
     switch (slot) {
     case kSkinChoiceEquipment: return skin->hasEquipment;
     case kSkinChoiceCutscenes: return skin->hasCutscenes;
-    case kSkinChoiceVoice: return skin->hasVoice;
+    case kSkinChoiceVoice: return false;
     default: break;
     }
 
@@ -1229,12 +928,12 @@ void skins_warn_update(int outfit) {
 
     const Skin* skin = find(name.c_str());
     const std::string title = skin != nullptr && !skin->title.empty() ? skin->title : name;
-    coop_toast(title.c_str(), slot_missing_text(skins_slot_for_outfit(outfit)).c_str());
+    mm_toast(title.c_str(), slot_missing_text(skins_slot_for_outfit(outfit)).c_str());
 }
 
 uint32_t skins_heap_margin_bytes() {
-    int64_t mb = cfg_int(s_marginVar, 4);
-    if (mb < 1) mb = 1;
+    int64_t mb = cfg_int(s_marginVar, 0);
+    if (mb < 0) mb = 0;
     if (mb > 16) mb = 16;
     return static_cast<uint32_t>(mb) * 1024u * 1024u;
 }
@@ -1245,22 +944,24 @@ void skins_retry_tick(bool sceneChanged) {
     if (sceneChanged) s_retryNow = true;
 
     const int outfit = local_skin_outfit();
-    const std::string mine = skins_local_slot(skins_slot_for_outfit(outfit));
     bool anyPending = false;
     for (const LoadedPart& p : s_loadedParts) {
-        if (p.failed && p.transient && p.forLink && p.outfit == outfit && p.skin == mine) anyPending = true;
+        if (p.failed && p.transient && p.forLink && p.outfit == outfit && p.skin == skins_part_skin(outfit, p.part)) {
+            anyPending = true;
+        }
     }
-    if (!anyPending || mine.empty()) {
+    if (!anyPending) {
         s_retryNow = false;
         return;
     }
 
     bool gotNew = false;
     for (int part = 0; part <= kSkinPartHands; ++part) {
+        const std::string mine = skins_part_skin(outfit, part);
+        if (mine.empty()) continue;
         bool wasFailed = false;
         for (const LoadedPart& p : s_loadedParts) {
-            if (p.forLink && p.outfit == outfit && p.part == part && p.skin == mine && p.failed &&
-                p.transient) {
+            if (p.forLink && p.outfit == outfit && p.part == part && p.skin == mine && p.failed && p.transient) {
                 wasFailed = true;
             }
         }
@@ -1269,11 +970,60 @@ void skins_retry_tick(bool sceneChanged) {
     }
     s_retryNow = false;
     if (gotNew) {
-        coop_log::info("model_manager: [SKIN] a part that was waiting for memory is ready, rebuilding Link");
+        mm_log::info("model_manager: [SKIN] a part that was waiting for memory is ready, rebuilding Link");
         local_skin_rebuild_link();
     }
 }
 
 bool skins_choice_available() {
     return svc_config != nullptr && s_slotVar[kSkinChoiceHero] != 0;
+}
+
+bool skins_use_system_heap() {
+    return cfg_bool(s_sysHeapVar, true);
+}
+
+// ---- per-part choices ---------------------------------------------------------------------------
+
+std::string skins_part_choice(int outfit, int part) {
+    if (outfit < 0 || outfit >= kSkinOutfitCount || part < 0 || part >= kMixParts) return "";
+    return cfg_string(s_partVar[outfit][part], "");
+}
+
+// The model that actually supplies this part: its own choice, else the model chosen for the outfit.
+std::string skins_part_skin(int outfit, int part) {
+    const std::string own = skins_part_choice(outfit, part);
+    if (!own.empty()) return own;
+    return skins_local_slot(skins_slot_for_outfit(outfit));
+}
+
+void skins_set_part_choice(int outfit, int part, const char* name) {
+    if (outfit < 0 || outfit >= kSkinOutfitCount || part < 0 || part >= kMixParts) return;
+    if (s_partVar[outfit][part] == 0 || svc_config == nullptr) return;
+    svc_config->set_string(mod_ctx, s_partVar[outfit][part], name != nullptr ? name : "");
+    after_choice_change();
+}
+
+bool skins_covers_part(const char* name, int outfit, int part) {
+    const Skin* skin = find(name);
+    return skin != nullptr && outfit >= 0 && outfit < kSkinOutfitCount && part >= 0 && part < kSkinPartCount &&
+           skin->has[outfit][part];
+}
+
+void skins_clear_part_choices(int outfit) {
+    if (svc_config == nullptr) return;
+    for (int o = 0; o < kSkinOutfitCount; ++o) {
+        if (outfit >= 0 && o != outfit) continue;
+        for (int p = 0; p < kMixParts; ++p) {
+            if (s_partVar[o][p] != 0) svc_config->set_string(mod_ctx, s_partVar[o][p], "");
+        }
+    }
+}
+
+ConfigVarHandle skins_margin_var() {
+    return s_marginVar;
+}
+
+ConfigVarHandle skins_system_heap_var() {
+    return s_sysHeapVar;
 }

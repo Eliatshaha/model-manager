@@ -36,3 +36,11 @@ when a waiting part loads), skins_free_unused_parts (only the worn outfit's part
 forget_failures clears equipment/cutscene failures.
 Known gap: ensure_system_heap_capacity() (from CoC) may carve a 32 MB system heap out of the root heap
 on first load; check the log line "system heap expanded" when analysing memory.
+
+
+## State at 0.3.0
+Removed from the CoC code: puppets/multiplayer models, builtin skins (Ganondorf etc.), voices, shipped
+models unpacking, overlays, hash sync, debug cycles, draw guard, object-archive loaders. Renamed coop_ -> mm_.
+Added: colors.cpp (trimmed CoC colors, per-model recolor by texture name), per-part choices
+(config vars part_<outfit>_<part>), Equipment/Colors/outfit detail panes, memory pool selection
+(system heap + root heap), config vars heap_margin_mb (default 0) and use_system_heap (default true).

@@ -17,16 +17,8 @@
 
 class JKRHeap;
 
-// ---- multiplayer-only heaps: not used by the local model path; models.cpp copes with nullptr ----
-JKRHeap* private_arc_heap_peek() { return nullptr; }
-JKRHeap* private_arc_heap() { return nullptr; }
-JKRHeap* private_model_heap() { return nullptr; }
-JKRHeap* private_model_heap_peek() { return nullptr; }
 
-void colors_invalidate_self() {}
-void coop_debug_force_transform() {}
-
-void coop_toast(const char* title, const char* body) {
+void mm_toast(const char* title, const char* body) {
     if (svc_ui == nullptr) return;
     const auto esc = [](const char* in) {
         std::string out;
@@ -85,11 +77,11 @@ void open_log(bool keepPrevious) {
 
 }  // namespace
 
-bool coop_dev_logging() {
+bool mm_dev_logging() {
     return false;
 }
 
-void coop_log_capture(char level, const std::string& message) {
+void mm_log_capture(char level, const std::string& message) {
     std::lock_guard<std::mutex> lock(s_logMutex);
     if (!s_logTried) {
         s_logTried = true;
