@@ -6,7 +6,7 @@ equipment), local only (no multiplayer). Windows and Android.
 Based on the "customize" feature of [Crests of Courage](https://github.com/remiafterdark/crests-of-courage)
 1.10.1 (MIT). See `CREDITS.md` and `LICENSE`.
 
-## Status: 0.3.0 (static port, not yet tested in game)
+## Status: 0.3.1 (static port, partly tested in game)
 
 - model folders in `mod_data/dev.dysis.model_manager/models/` (same layout as Crests of Courage)
 - presets (one model for every outfit it covers) and **mix and match per piece**: body, face, head and
@@ -17,7 +17,9 @@ Based on the "customize" feature of [Crests of Courage](https://github.com/remia
   measured from real loads (2x file size + 1 MB); out-of-memory failures are retried instead of cached
 - every failure is logged with its reason
 
-Not done yet: swapping a sword or shield without reloading the area, Twilit Essentials integration.
+Equipment (swords, sheaths, shields) is swapped live on Link's existing models, as in Crests of Courage.
+
+Not done yet: Twilit Essentials integration, held items other than swords/shield live (bow, hookshot... are applied when the game loads them).
 
 ## Log
 

@@ -413,6 +413,79 @@ J3DModelData* loadBmdDataForLink(const char* path) {
     return load_bmd_with_warp(path, "you");
 }
 
+// ---- models for held equipment (sword, sheath, shield) ------------------------------------------
+
+namespace {
+struct ModelHeap {
+    J3DModel* model = nullptr;
+    JKRSolidHeap* heap = nullptr;
+};
+const int kModelHeapMax = 64;
+ModelHeap s_modelHeaps[kModelHeapMax];
+
+// The pool (system heap or root heap) with the most room, if it has at least `need` bytes.
+JKRHeap* pool_with_room(u32 need) {
+    JKRHeap* sys = skins_use_system_heap() ? JKRHeap::getSystemHeap() : nullptr;
+    JKRHeap* root = JKRHeap::getRootHeap();
+    JKRHeap* best = sys;
+    if (best == nullptr || (root != nullptr && root->getFreeSize() > best->getFreeSize())) best = root;
+    if (best == nullptr || static_cast<u64>(best->getFreeSize()) < need) return nullptr;
+    return best;
+}
+}  // namespace
+
+J3DModel* mm_create_model(J3DModelData* data) {
+    if (data == nullptr) return nullptr;
+    const u32 flags = 0x11000284u | J3DDiffFlag_KonstColor | J3DDiffFlag_TexGen;
+
+    int slot = -1;
+    for (int i = 0; i < kModelHeapMax; ++i) {
+        if (s_modelHeaps[i].model == nullptr) {
+            slot = i;
+            break;
+        }
+    }
+    if (slot < 0) {
+        mm_log::warn("model_manager: [models] too many held-item models alive");
+        return nullptr;
+    }
+
+    const u32 kSizes[] = {512u * 1024u, 2u * 1024u * 1024u};
+    JKRSolidHeap* heap = nullptr;
+    J3DModel* model = nullptr;
+    for (u32 size : kSizes) {
+        JKRHeap* parent = pool_with_room(size);
+        if (parent == nullptr) continue;
+        heap = JKRSolidHeap::create(size, parent, false);
+        if (heap == nullptr) continue;
+        JKRHeap* previous = heap->becomeCurrentHeap();
+        model = mDoExt_J3DModel__create(data, 0x80000, flags);
+        if (previous != nullptr) previous->becomeCurrentHeap();
+        if (model != nullptr) break;
+        heap->destroy();
+        heap = nullptr;
+    }
+    if (model == nullptr) {
+        mm_log::warn("model_manager: [models] no room for a held-item model");
+        return nullptr;
+    }
+    heap->adjustSize();
+    s_modelHeaps[slot].model = model;
+    s_modelHeaps[slot].heap = heap;
+    return model;
+}
+
+void mm_free_model(J3DModel* model) {
+    if (model == nullptr) return;
+    for (ModelHeap& m : s_modelHeaps) {
+        if (m.model != model) continue;
+        m.heap->destroy();
+        m = ModelHeap{};
+        return;
+    }
+    JKR_DELETE(model);
+}
+
 std::string mm_mem_status() {
 
     const auto kb = [](JKRHeap* h, char* out, size_t n) {

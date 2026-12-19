@@ -33,3 +33,7 @@ bool models_last_load_no_room();
 uint32_t skins_heap_margin_bytes();
 // Whether parts may be loaded into the (usually mostly empty) system heap.
 bool skins_use_system_heap();
+
+// Models for held equipment (sword, sheath, shield) built from custom model data.
+J3DModel* mm_create_model(J3DModelData* data);
+void mm_free_model(J3DModel* model);

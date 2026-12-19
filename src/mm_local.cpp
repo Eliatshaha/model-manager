@@ -191,6 +191,155 @@ void repair_skin_tpose() {
     }
 }
 
+// ---- live swap of held equipment ----------------------------------------------------------------
+// Ported from Crests of Courage (local_skin_rebuild_equipment): the game builds the sword, sheath and
+// shield models once, so they are replaced in place (and put back when the choice goes back to Default).
+
+const char* equipment_arc_for_file(const char* file) {
+    if (file == nullptr) return "Alink";
+    if (std::strcmp(file, "al_sha.bmd") == 0) return "HyShd";
+    if (std::strcmp(file, "al_shc.bmd") == 0) return "SWShd";
+    if (std::strcmp(file, "al_shb.bmd") == 0) return "CWShd";
+    if (std::strcmp(file, "o_al_swm.bmd") == 0) return "MstrSword";
+    return "Alink";
+}
+
+const char* shield_file_for_arc(const char* arc) {
+    if (arc == nullptr || arc[0] == '\0') return nullptr;
+    if (std::strcmp(arc, "HyShd") == 0) return "al_sha.bmd";
+    if (std::strcmp(arc, "SWShd") == 0) return "al_shc.bmd";
+    if (std::strcmp(arc, "CWShd") == 0) return "al_shb.bmd";
+    return nullptr;
+}
+
+// Old models cannot be freed at once: the previous frame may still draw them.
+struct PendingFree {
+    J3DModel* model;
+    uint32_t frame;
+};
+std::vector<PendingFree> s_pendingFree;
+uint32_t s_frame = 0;
+
+void free_later(J3DModel* model) {
+    if (model == nullptr) return;
+    s_pendingFree.push_back({model, s_frame});
+}
+
+void flush_pending_frees() {
+    for (size_t i = 0; i < s_pendingFree.size();) {
+        if (s_frame - s_pendingFree[i].frame >= 6) {
+            mm_free_model(s_pendingFree[i].model);
+            s_pendingFree.erase(s_pendingFree.begin() + static_cast<std::ptrdiff_t>(i));
+        } else {
+            ++i;
+        }
+    }
+}
+
+void prep_equipment_model(J3DModel* model) {
+    if (model == nullptr) return;
+    J3DModelData* modelData = model->getModelData();
+    if (modelData == nullptr) return;
+    dRes_info_c::offWarpMaterial(modelData);
+    model->mDiffFlag |= J3DDiffFlag_KonstColor;
+}
+
+struct LocalEquipSlot {
+    const char* file;
+    J3DModelData* data = nullptr;
+    J3DModel* ours = nullptr;
+    bool restored = false;
+};
+
+LocalEquipSlot s_localEquip[] = {
+    {"al_swa.bmd"}, {"al_poda.bmd"}, {"al_swm.bmd"}, {"al_podm.bmd"}, {"al_sha.bmd"},
+};
+
+void local_equip_install(J3DModel** slot, LocalEquipSlot& rec) {
+    if (slot == nullptr) return;
+    J3DModelData* want = skins_local_equipment_data(rec.file);
+    if (want == nullptr) {
+        // Back to the game's own model.
+        if (rec.restored || rec.ours == nullptr) return;
+        if (*slot != rec.ours) {
+            rec.restored = true;
+            return;
+        }
+        J3DModelData* original = nullptr;
+        s_suppress = true;
+        original = static_cast<J3DModelData*>(dComIfG_getObjectRes(equipment_arc_for_file(rec.file), rec.file));
+        s_suppress = false;
+        if (original == nullptr) return;
+        J3DModel* built = mm_create_model(original);
+        if (built == nullptr) return;
+
+        built->setBaseScale(cXyz(1.0f, 1.0f, 1.0f));
+        built->mDiffFlag |= J3DDiffFlag_KonstColor;
+        *slot = built;
+        J3DModel* previous = rec.ours;
+        rec.ours = built;
+        rec.data = nullptr;
+        rec.restored = true;
+        free_later(previous);
+        mm_log::info("model_manager: [EQUIP] '{}' restored to the game model", rec.file);
+        return;
+    }
+    rec.restored = false;
+    if (want == rec.data) {
+        // Already ours. If the game put its own model back (for example after drawing the item), put ours back.
+        if (rec.ours != nullptr && *slot != rec.ours) {
+            J3DModelData* inSlot = (*slot != nullptr) ? (*slot)->getModelData() : nullptr;
+            if (!skin_fits_original(want, inSlot, rec.file)) return;
+            models_reset_for_game(want, rec.file);
+            *slot = rec.ours;
+        }
+        return;
+    }
+
+    J3DModelData* theirs = (*slot != nullptr) ? (*slot)->getModelData() : nullptr;
+    if (!skin_fits_original(want, theirs, rec.file)) return;
+
+    models_reset_for_game(want, rec.file);
+    J3DModel* built = mm_create_model(want);
+    if (built == nullptr) return;
+    built->setBaseScale(cXyz(1.0f, 1.0f, 1.0f));
+    prep_equipment_model(built);
+
+    J3DModel* previous = rec.ours;
+    rec.ours = built;
+    rec.data = want;
+    *slot = built;
+    if (previous != nullptr) free_later(previous);
+    mm_log::info("model_manager: [EQUIP] '{}' replaced with your model", rec.file);
+}
+
+void local_skin_rebuild_equipment(daAlink_c* alink) {
+    if (alink == nullptr) return;
+    if (alink->mClothesChangeWaitTimer != 0) return;
+    if (alink->mShieldChangeWaitTimer != 0) return;
+    if (mm_local_models_unsafe()) return;
+    if (alink->checkWolf()) return;
+    if (fpcM_IsCreating(fopAcM_GetID(alink))) return;
+    if (!mm_ptr_looks_live(alink->mShieldArcName)) return;
+
+    J3DModel** const slots[] = {
+        &alink->mpSwAModel, &alink->mpSwASheathModel, &alink->mpSwMModel,
+        &alink->mpSwMSheathModel, &alink->mShieldModel,
+    };
+    const int count = static_cast<int>(sizeof(slots) / sizeof(slots[0]));
+
+    const int kShieldSlot = 4;
+    const char* shieldFile = shield_file_for_arc(alink->mShieldArcName);
+    if (shieldFile != nullptr && std::strcmp(shieldFile, s_localEquip[kShieldSlot].file) != 0) {
+        s_localEquip[kShieldSlot].file = shieldFile;
+        s_localEquip[kShieldSlot].data = nullptr;
+    }
+    for (int i = 0; i < count; ++i) {
+        if (i == kShieldSlot && shieldFile == nullptr) continue;
+        local_equip_install(slots[i], s_localEquip[i]);
+    }
+}
+
 }  // namespace
 
 int local_skin_outfit() {
@@ -219,6 +368,7 @@ void local_skin_rebuild_link() {
     daAlink_c* alink = daAlink_getAlinkActorClass();
     if (alink == nullptr) return;
     if (alink->mClothesChangeWaitTimer != 0) return;
+    local_skin_rebuild_equipment(alink);
     if (alink->checkWolf()) {
         mm_log::info("model_manager: [SKIN] model change deferred until human");
         return;
@@ -244,6 +394,9 @@ void mm_local_update() {
         models_note_worn(worn, n);
     }
 
+    ++s_frame;
+    flush_pending_frees();
+    local_skin_rebuild_equipment(me);
     repair_skin_tpose();
     if (me != nullptr) skins_warn_update(local_skin_outfit());
     colors_update();
